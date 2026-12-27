@@ -1,0 +1,32 @@
+name: cd
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    env:
+      SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+      HOST: ${{ secrets.EC2_HOST }}
+      SSH_USER: ${{ secrets.EC2_USER }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SHA }}
+      - name: Set up SSH
+        run: |
+          install -m 700 -d ~/.ssh
+          echo "${{ secrets.EC2_SSH_KEY }}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "$HOST" >> ~/.ssh/known_hosts
+      - name: Copy compose and nginx config
+        run: scp -i ~/.ssh/deploy_key docker-compose.prod.yml nginx.conf "$SSH_USER@$HOST:/opt/ecommerce/"
+      - name: Deploy
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | ssh -i ~/.ssh/deploy_key "$SSH_USER@$HOST" "docker login ghcr.io -u ${{ github.actor }} --password-stdin"
+          ssh -i ~/.ssh/deploy_key "$SSH_USER@$HOST" "cd /opt/ecommerce && IMAGE_TAG=$SHA docker compose -f docker-compose.prod.yml pull && IMAGE_TAG=$SHA docker compose -f docker-compose.prod.yml up -d --scale web=3 && docker image prune -f"
